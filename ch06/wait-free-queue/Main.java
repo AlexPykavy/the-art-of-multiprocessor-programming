@@ -73,7 +73,7 @@ class Node<T> {
 }
 
 class WaitFreeQueue<T> {
-    private final Node<T> sentinel = new Node<>(2, null);
+    private final Node<T> head = new Node<>(2, null);
     private final AtomicReferenceArray<Node<T>> announce;
     private final AtomicReferenceArray<Node<T>> tail;
 
@@ -82,7 +82,7 @@ class WaitFreeQueue<T> {
         this.tail = new AtomicReferenceArray<>(n);
 
         for (int i = 0; i < n; i++) {
-            this.tail.set(i, sentinel);
+            this.tail.set(i, head);
         }
     }
 
@@ -94,17 +94,11 @@ class WaitFreeQueue<T> {
         Node<T> node = new Node<T>(Node.POP, null);
         this.log(node);
 
-        Stack<Node<T>> ops = new Stack<>();
-        for (Node<T> cur = node.next; cur != sentinel; cur = cur.next) {
-            ops.push(cur);
-        }
-
         Queue<T> values = new LinkedList<>();
-        while (!ops.isEmpty()) {
-            Node<T> op = ops.pop();
-            switch (op.op) {
+        for (Node<T> cur = head.next; cur != node; cur = cur.next) {
+            switch (cur.op) {
                 case Node.PUSH:
-                    values.add(op.value);
+                    values.add(cur.value);
                     break;
                 case Node.POP:
                     if (!values.isEmpty()) {
@@ -125,7 +119,7 @@ class WaitFreeQueue<T> {
         int me = ThreadID.get();
         this.announce.set(me, node);
 
-        while (this.announce.get(me).seq == 0) {
+        while (node.seq == 0) {
             Node<T> maxTail = Node.max(this.tail);
             int nextSeq = maxTail.seq + 1;
             Node<T> target = this.announce.get(nextSeq % this.announce.length());
@@ -134,7 +128,7 @@ class WaitFreeQueue<T> {
             }
 
             Node<T> winner = maxTail.decideNext(target);
-            winner.next = maxTail;
+            maxTail.next = winner;
             winner.seq = nextSeq;
 
             this.tail.set(me, winner);
