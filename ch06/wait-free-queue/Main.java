@@ -15,17 +15,18 @@ interface Consensus<T> {
     T decide(T value);
 }
 
-class StackBinaryConsensus implements Consensus<Integer> {
+class StackBinaryConsensus<T> implements Consensus<T> {
     public static final int WIN = 0, LOSE = 1;
     private final Stack<Integer> stack = new Stack<>();
-    private final int[] proposed = new int[2];
+    @SuppressWarnings("unchecked")
+    private final T[] proposed = (T[]) new Object[2];
 
     StackBinaryConsensus() {
         this.stack.push(LOSE);
         this.stack.push(WIN);
     }
 
-    public Integer decide(Integer value) {
+    public T decide(T value) {
         int me = ThreadID.get();
         int another = 1 - me;
         this.proposed[me] = value;
@@ -39,18 +40,18 @@ class StackBinaryConsensus implements Consensus<Integer> {
 }
 
 class Node<T> {
-    final Consensus<Integer> consensus;
+    final Consensus<Node<T>> consensus;
     final T value;
-    int seq;
-    Node next;
+    volatile int seq;
+    volatile Node next;
 
     Node(T value) {
         this.value = value;
-        this.consensus = new StackBinaryConsensus();
+        this.consensus = new StackBinaryConsensus<>();
     }
 
-    public Integer decideNext(Integer proposedValue) {
-        return this.consensus.decide(proposedValue);
+    public Node<T> decideNext(Node<T> proposed) {
+        return this.consensus.decide(proposed);
     }
 
     public static <T> Node<T> max(Node<T>[] nodes) {
@@ -93,11 +94,12 @@ class WaitFreeQueue<T> {
                 cur = nextSeq % this.announce.length;
             }
 
-            int winner = maxTail.decideNext(cur);
-            this.announce[winner].next = maxTail;
-            this.announce[winner].seq = nextSeq;
+            Node<T> target = this.announce[cur];
+            Node<T> winner = maxTail.decideNext(target);
+            winner.next = maxTail;
+            winner.seq = nextSeq;
 
-            this.tail[cur] = this.announce[winner];
+            this.tail[me] = winner;
         }
     }
 
