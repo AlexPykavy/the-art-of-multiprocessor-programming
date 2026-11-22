@@ -1,5 +1,8 @@
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.LinkedList;
 import java.util.Stack;
+import java.util.Queue;
 
 class ThreadID {
     private static final AtomicInteger nextId = new AtomicInteger(0);
@@ -18,8 +21,7 @@ interface Consensus<T> {
 class StackBinaryConsensus<T> implements Consensus<T> {
     public static final int WIN = 0, LOSE = 1;
     private final Stack<Integer> stack = new Stack<>();
-    @SuppressWarnings("unchecked")
-    private final T[] proposed = (T[]) new Object[2];
+    private final AtomicReferenceArray<T> proposed = new AtomicReferenceArray<>(2);
 
     StackBinaryConsensus() {
         this.stack.push(LOSE);
@@ -29,23 +31,27 @@ class StackBinaryConsensus<T> implements Consensus<T> {
     public T decide(T value) {
         int me = ThreadID.get();
         int another = 1 - me;
-        this.proposed[me] = value;
+        this.proposed.set(me, value);
 
         if (this.stack.pop() == WIN) {
-            return this.proposed[me];
+            return this.proposed.get(me);
         } else {
-            return this.proposed[another];
+            return this.proposed.get(another);
         }
     }
 }
 
 class Node<T> {
+    public static final int PUSH = 0, POP = 1;
+
     final Consensus<Node<T>> consensus;
+    final int op;
     final T value;
     volatile int seq;
-    volatile Node next;
+    volatile Node<T> next;
 
-    Node(T value) {
+    Node(int op, T value) {
+        this.op = op;
         this.value = value;
         this.consensus = new StackBinaryConsensus<>();
     }
@@ -54,11 +60,11 @@ class Node<T> {
         return this.consensus.decide(proposed);
     }
 
-    public static <T> Node<T> max(Node<T>[] nodes) {
-        Node<T> maxNode = nodes[0];
-        for (int i = 1; i < nodes.length; i++) {
-            if (nodes[i] != null && nodes[i].seq > maxNode.seq) {
-                maxNode = nodes[i];
+    public static <T> Node<T> max(AtomicReferenceArray<Node<T>> nodes) {
+        Node<T> maxNode = nodes.get(0);
+        for (int i = 1; i < nodes.length(); i++) {
+            if (nodes.get(i) != null && nodes.get(i).seq > maxNode.seq) {
+                maxNode = nodes.get(i);
             }
         }
 
@@ -67,53 +73,72 @@ class Node<T> {
 }
 
 class WaitFreeQueue<T> {
-    private final Node<T> sentinel = new Node(null);
-    private final Node<T>[] announce;
-    private final Node<T>[] tail;
-    private final AtomicInteger popped = new AtomicInteger(0);
+    private final Node<T> sentinel = new Node<>(2, null);
+    private final AtomicReferenceArray<Node<T>> announce;
+    private final AtomicReferenceArray<Node<T>> tail;
 
-    @SuppressWarnings("unchecked")
     public WaitFreeQueue(int n) {
-        this.announce = (Node<T>[]) new Node[n];
-        this.tail = (Node<T>[]) new Node[n];
+        this.announce = new AtomicReferenceArray<>(n);
+        this.tail = new AtomicReferenceArray<>(n);
 
         for (int i = 0; i < n; i++) {
-            this.tail[i] = sentinel;
+            this.tail.set(i, sentinel);
         }
     }
 
     public void push(T value) {
-        int me = ThreadID.get();
-        this.announce[me] = new Node<T>(value);
+        this.log(new Node<T>(Node.PUSH, value));
+    }
 
-        while (this.announce[me].seq == 0) {
-            int cur = me;
+    public T pop() {
+        Node<T> node = new Node<T>(Node.POP, null);
+        this.log(node);
+
+        Stack<Node<T>> ops = new Stack<>();
+        for (Node<T> cur = node.next; cur != sentinel; cur = cur.next) {
+            ops.push(cur);
+        }
+
+        Queue<T> values = new LinkedList<>();
+        while (!ops.isEmpty()) {
+            Node<T> op = ops.pop();
+            switch (op.op) {
+                case Node.PUSH:
+                    values.add(op.value);
+                    break;
+                case Node.POP:
+                    if (!values.isEmpty()) {
+                        values.remove();
+                    }
+                    break;
+            }
+        }
+
+        if (values.isEmpty()) {
+            return null;
+        }
+
+        return values.peek();
+    }
+
+    private void log(Node<T> node) {
+        int me = ThreadID.get();
+        this.announce.set(me, node);
+
+        while (this.announce.get(me).seq == 0) {
             Node<T> maxTail = Node.max(this.tail);
             int nextSeq = maxTail.seq + 1;
-            if (this.announce[nextSeq % this.announce.length] != null && this.announce[nextSeq % this.announce.length].seq == 0) { // process others
-                cur = nextSeq % this.announce.length;
+            Node<T> target = this.announce.get(nextSeq % this.announce.length());
+            if (target == null || target.seq != 0) { // other is not set or already processed
+                target = node;
             }
 
-            Node<T> target = this.announce[cur];
             Node<T> winner = maxTail.decideNext(target);
             winner.next = maxTail;
             winner.seq = nextSeq;
 
-            this.tail[me] = winner;
+            this.tail.set(me, winner);
         }
-    }
-
-    public T pop() {
-        int headSeq = this.popped.incrementAndGet();
-        for (Node<T> cur = Node.max(this.tail); cur != sentinel; cur = cur.next) {
-            if (cur.seq == headSeq) {
-                // cur.next = null; // help GC
-
-                return cur.value;
-            }
-        }
-
-        return null;
     }
 }
 
