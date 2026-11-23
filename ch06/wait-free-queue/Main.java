@@ -48,7 +48,8 @@ class Node<T> {
     final int op;
     final T value;
     volatile int seq;
-    volatile Node<T> next;
+    volatile Node<T> next, queueHead;
+    volatile T popResult;
 
     Node(int op, T value) {
         this.op = op;
@@ -93,26 +94,7 @@ class WaitFreeQueue<T> {
     public T pop() {
         Node<T> node = new Node<T>(Node.POP, null);
         this.log(node);
-
-        Queue<T> values = new LinkedList<>();
-        for (Node<T> cur = head.next; cur != node; cur = cur.next) {
-            switch (cur.op) {
-                case Node.PUSH:
-                    values.add(cur.value);
-                    break;
-                case Node.POP:
-                    if (!values.isEmpty()) {
-                        values.remove();
-                    }
-                    break;
-            }
-        }
-
-        if (values.isEmpty()) {
-            return null;
-        }
-
-        return values.peek();
+        return node.popResult;
     }
 
     private void log(Node<T> node) {
@@ -129,8 +111,28 @@ class WaitFreeQueue<T> {
 
             Node<T> winner = maxTail.decideNext(target);
             maxTail.next = winner;
-            winner.seq = nextSeq;
 
+            switch (winner.op) {
+                case Node.PUSH:
+                    winner.queueHead = maxTail.queueHead == null ? winner : maxTail.queueHead;
+                    break;
+                case Node.POP:
+                    if (maxTail.queueHead == null) {
+                        break;
+                    }
+
+                    winner.popResult = maxTail.queueHead.value;
+                    Node<T> cur = maxTail.queueHead.next;
+                    while (cur != winner && cur.op != Node.PUSH) {
+                        cur = cur.next;
+                    }
+
+                    winner.queueHead = (cur.op == Node.PUSH) ? cur : null;
+                    break;
+            }
+
+            
+            winner.seq = nextSeq;
             this.tail.set(me, winner);
         }
     }
