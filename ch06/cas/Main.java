@@ -41,21 +41,22 @@ class StackBinaryConsensus<T> implements Consensus<T> {
     }
 }
 
-class Node<T> {
+abstract class Node<T> {
     private final Consensus<Node<T>> consensus;
-    volatile T expectedValue, value;
+    private volatile Node<T> next;
+    protected volatile T state;
     volatile int seq;
-    volatile Node<T> next;
 
-    Node(T expectedValue, T value) {
-        this.expectedValue = expectedValue;
-        this.value = value;
+    Node() {
         this.consensus = new StackBinaryConsensus<>();
     }
 
     public Node<T> decideNext(Node<T> proposed) {
-        return this.consensus.decide(proposed);
+        this.next = this.consensus.decide(proposed);
+        return this.next;
     }
+
+    public abstract void apply(Node<T> prev);
     
     public static <T> Node<T> max(AtomicReferenceArray<Node<T>> nodes) {
         Node<T> maxNode = nodes.get(0);
@@ -69,51 +70,82 @@ class Node<T> {
     }
 }
 
+class GetOp<T> extends Node<T> {
+    public void apply(Node<T> prev) {
+        this.state = prev.state;
+    }
+
+    public T result() {
+        return this.state;
+    }
+}
+
+class CASOp<T> extends Node<T> {
+    private final T expectedValue, newValue;
+    private volatile boolean result;
+
+    CASOp(T expectedValue, T newValue) {
+        this.expectedValue = expectedValue;
+        this.newValue = newValue;
+    }
+
+    public void apply(Node<T> prev) {
+        if (this.expectedValue == prev.state) {
+            this.state = newValue;
+            this.result = true;
+        } else {
+            this.state = prev.state;
+        }
+    }
+
+    public boolean result() {
+        return this.result;
+    }
+}
+
 class CASRegister<T> {
     private final AtomicReferenceArray<Node<T>> announce;
     private final AtomicReferenceArray<Node<T>> head;
-    private final Node<T> tail = new Node<>(null, null);
+    private final Node<T> tail = new GetOp<>();
 
     CASRegister(int n) {
         this.tail.seq = 1;
         this.announce = new AtomicReferenceArray<>(n);
         this.head = new AtomicReferenceArray<>(n);
         for (int i = 0; i < n; i++) {
+            this.announce.set(i, this.tail);
             this.head.set(i, this.tail);
         }
     }
 
     public T get() {
-        return Node.max(this.head).value;
+        GetOp<T> op = new GetOp<>();
+        log(op);
+        return op.result();
     }
 
     public boolean compareAndSet(T expectedValue, T newValue) {
+        CASOp<T> op = new CASOp<>(expectedValue, newValue);
+        log(op);
+        return op.result();
+    }
+
+    private void log(Node<T> node) {
         int me = ThreadID.get();
-        Node<T> node = new Node<>(expectedValue, newValue);
 
         this.announce.set(me, node);
         while (node.seq == 0) {
-            Node<T> before = this.head.get(me); // maybe Node.max(this.head) is better
-            if (before.value != expectedValue) {
-                this.announce.set(me, null);
-                return false;
-            }
-
+            Node<T> before = Node.max(this.head);
             Node<T> prefer = this.announce.get((before.seq + 1) % this.announce.length());
-            if (prefer == null || prefer.seq != 0) {
+            if (prefer.seq != 0) {
                 prefer = node;
             }
 
             Node<T> after = before.decideNext(prefer);
-            before.next = after;
-            if (after.expectedValue != before.value) {
-                after.value = before.value;
-            }
+            after.apply(before);
             after.seq = before.seq + 1;
             this.head.set(me, after);
         }
-
-        return node.value == newValue;
     }
 }
 
@@ -126,7 +158,7 @@ public class Main {
         for (int i = 0; i < n; i++) {
             final int threadNum = i;
             threads[i] = new Thread(() -> {
-                for (int j = 0; j < 100; j++) {
+                for (int j = 0; j < 10; j++) {
                     Integer value = casRegister.get();
                     Integer newValue = value == null ? 0 : value + 1;
 
