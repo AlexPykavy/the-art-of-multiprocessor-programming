@@ -1,6 +1,7 @@
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.LinkedList;
+import java.util.Objects;
 import java.util.Stack;
 import java.util.Queue;
 
@@ -90,7 +91,7 @@ class CASOp<T> extends Node<T> {
     }
 
     public void apply(Node<T> prev) {
-        if (this.expectedValue == prev.state) {
+        if (Objects.equals(this.expectedValue, prev.state)) {
             this.state = newValue;
             this.result = true;
         } else {
